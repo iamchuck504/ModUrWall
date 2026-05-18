@@ -76,6 +76,14 @@ body{background:var(--bg);color:var(--text);font-family:var(--font-b);min-height
 #gen-btn.loading{background:linear-gradient(135deg,#004455,#002233);color:var(--cyan);animation:pb 1.4s ease-in-out infinite;}
 @keyframes pb{0%,100%{opacity:0.6}50%{opacity:1}}
 
+/* MODEL SELECTOR ROW */
+.model-row{display:flex;gap:8px;margin-bottom:18px;}
+.model-select{flex:1;padding:10px 12px;background:var(--bg-card);border:1px solid var(--border);border-radius:var(--r-sm);color:var(--text);font-family:var(--font-b);font-size:0.85rem;outline:none;cursor:pointer;transition:border-color 0.2s;}
+.model-select:focus{border-color:rgba(0,229,255,0.4);}
+.model-reload{padding:0 14px;background:transparent;border:1px solid var(--border);border-radius:var(--r-sm);color:var(--text2);cursor:pointer;font-size:1rem;transition:all 0.2s;line-height:1;}
+.model-reload:hover:not(:disabled){border-color:var(--cyan);color:var(--cyan);}
+.model-reload:disabled{opacity:0.4;cursor:wait;}
+
 /* RESULT */
 .result-panel{background:var(--bg-card);border:1px solid var(--border);border-radius:var(--r);overflow:hidden;position:sticky;top:36px;}
 .result-display{width:100%;aspect-ratio:9/16;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden;background:linear-gradient(170deg,#0d0d1a,#111118);}
@@ -195,7 +203,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font-b);min-height
           <button class="chip mood" data-v="energetic">Energetic</button>
           <button class="chip mood" data-v="calm">Calm</button>
         </div>
-        <div class="chips-label">Aspect Ratio</div>
+        <div class="chips-label">Aspect Ratio <span style="opacity:0.45;font-weight:400;font-size:0.62rem;letter-spacing:0.3px;">· preview layout only — gen uses model-native resolution</span></div>
         <div class="ratio-row">
           <button class="ratio-btn sel" data-ratio="9:16" data-w="1080" data-h="1920">
             <span class="ratio-icon" style="width:18px;height:28px;"></span><span class="ratio-lbl">9:16 Portrait</span>
@@ -206,6 +214,11 @@ body{background:var(--bg);color:var(--text);font-family:var(--font-b);min-height
           <button class="ratio-btn" data-ratio="16:9" data-w="1920" data-h="1080">
             <span class="ratio-icon" style="width:30px;height:18px;"></span><span class="ratio-lbl">16:9 Landscape</span>
           </button>
+        </div>
+        <div class="chips-label">Model</div>
+        <div class="model-row">
+          <select id="img-model" class="model-select"></select>
+          <button id="reload-models" class="model-reload" type="button" title="reload models">↻</button>
         </div>
         <button id="gen-btn" onclick="generate()">✨ Generate Wallpaper</button>
       </div>
@@ -261,6 +274,7 @@ body{background:var(--bg);color:var(--text);font-family:var(--font-b);min-height
   </div>
 
 </main>
+<script src="../modurwall-client.js"></script>
 <script>
 // AUTH
 if (!sessionStorage.getItem('modurwall_token')) { window.location.replace('../login/'); }
@@ -270,11 +284,75 @@ document.getElementById('logout-btn').onclick = function() {
   window.location.replace('../login/');
 };
 
-// API (wired — backend pending per CLAUDE.md)
-var API = {
-  base: 'https://sar1a.lempyra.com',
-  generate: '/modurwall/generate'  // POST — ready when Lempyrλ backend is live
-};
+// ─── ModurwallClient: auth + model probes + image generation ─────────────
+var client = new ModurwallClient();
+var availableModels = [];
+var lastResult = null;        // { jobId, blob, filename, model, prompt, sel } after successful gen
+var lastFailedFetch = null;   // { jobId, filename, model, prompt, sel } when job done but fetch failed
+
+// Retry fetching a job's image when the initial gateway timed out.
+async function retryFetch() {
+  if (!lastFailedFetch) return;
+  var banner = document.getElementById('gen-banner');
+  if (banner) banner.innerHTML = '<span>↻ retrying fetch for ' + lastFailedFetch.jobId.slice(0, 8) + '…</span>';
+  try {
+    var blob = await client.image(lastFailedFetch.filename);
+    lastResult = {
+      jobId:    lastFailedFetch.jobId,
+      blob:     blob,
+      filename: lastFailedFetch.filename,
+      model:    lastFailedFetch.model,
+      prompt:   lastFailedFetch.prompt,
+      sel:      lastFailedFetch.sel,
+    };
+    renderBlobToCanvas(blob);
+    document.getElementById('save-btn').disabled = false;
+    document.getElementById('dl-btn').disabled   = false;
+    if (banner) banner.remove();
+    lastFailedFetch = null;
+  } catch (err) {
+    console.error('[modurwall] retryFetch failed:', err);
+    if (banner) {
+      banner.innerHTML = '<span>✗ retry still failing: ' + err.message + ' &nbsp;·&nbsp; <a href="#" onclick="retryFetch();return false;" style="color:#ff8db0;text-decoration:underline;">try again</a></span>' +
+        '<span style="cursor:pointer;opacity:0.6;" onclick="this.parentNode.remove()">✕</span>';
+    }
+  }
+}
+
+async function loadModels() {
+  var sel = document.getElementById('img-model');
+  var btn = document.getElementById('reload-models');
+  var gen = document.getElementById('gen-btn');
+  btn.disabled = true; btn.textContent = '⟳';
+  try {
+    availableModels = await client.imageModels();
+    var prev = localStorage.getItem('modurwall_img_model');
+    sel.innerHTML = '';
+    if (!availableModels.length) {
+      sel.innerHTML = '<option value="">— no models available —</option>';
+      gen.disabled = true;
+      return;
+    }
+    gen.disabled = false;
+    for (var i = 0; i < availableModels.length; i++) {
+      var o = document.createElement('option');
+      o.value = availableModels[i]; o.textContent = availableModels[i];
+      sel.appendChild(o);
+    }
+    if (prev && availableModels.indexOf(prev) >= 0) sel.value = prev;
+  } catch (err) {
+    console.warn('[modurwall] imageModels failed:', err.message);
+    sel.innerHTML = '<option value="">— sar1a unreachable —</option>';
+    gen.disabled = true;
+  } finally {
+    btn.disabled = false; btn.textContent = '↻';
+  }
+}
+
+document.getElementById('reload-models').addEventListener('click', loadModels);
+document.getElementById('img-model').addEventListener('change', function (e) {
+  localStorage.setItem('modurwall_img_model', e.target.value);
+});
 
 // VIEWS
 function go(id, el) {
@@ -304,19 +382,7 @@ document.querySelectorAll('.ratio-btn').forEach(function(b){
   };
 });
 
-// GENERATE
-var saved = [], lastCv = null;
-var PALETTES = {
-  'photorealistic':[['#0a1628','#1a3a5c','#2d6a9f'],['#0d1a0d','#1a3d1a','#2d7a2d']],
-  'abstract':      [['#2d00f7','#6a00f4','#f20089'],['#f72585','#7209b7','#3a0ca3']],
-  'anime':         [['#ff6b9d','#c44569','#f8a5c2'],['#a29bfe','#6c5ce7','#fd79a8']],
-  'minimal':       [['#1a1a2e','#16213e','#0f3460'],['#141414','#222222','#333333']],
-  'cyberpunk':     [['#00e5ff','#0a0a0f','#ff00ff'],['#ff2d78','#050505','#00e5ff']],
-  'organic':       [['#1a4d2e','#4a7c59','#80b192'],['#5c4033','#8d6e63','#bcaaa4']],
-  'neon-noir':     [['#0d0d1a','#1a0033','#cc00ff'],['#0a0a0f','#003333','#00ffff']],
-  'geometric':     [['#0f0c29','#302b63','#24243e'],['#1c1c2e','#2e2e4d','#4d4d80']]
-};
-
+// ─── GENERATE ─────────────────────────────────────────────────────────────
 function getSel() {
   var style = (document.querySelector('#style-chips .chip.sel')||{}).dataset.v || 'photorealistic';
   var mood  = (document.querySelector('#mood-chips .chip.sel') ||{}).dataset.v || 'dark';
@@ -326,89 +392,209 @@ function getSel() {
     ratio:rb?rb.dataset.ratio:'9:16', w:rb?+rb.dataset.w:1080, h:rb?+rb.dataset.h:1920 };
 }
 
-function generate() {
+function composePrompt(sel) {
+  var p = sel.prompt;
+  if (sel.style) p += ', ' + sel.style.replace(/-/g, ' ') + ' style';
+  if (sel.mood)  p += ', ' + sel.mood + ' mood';
+  return p;
+}
+
+function renderBlobToCanvas(blob) {
+  var cv   = document.getElementById('rcanvas');
+  var disp = document.getElementById('result-display');
+  var img  = new Image();
+  var url  = URL.createObjectURL(blob);
+  img.onload = function () {
+    cv.width  = disp.offsetWidth;
+    cv.height = disp.offsetHeight;
+    var ctx = cv.getContext('2d');
+    var scale = Math.min(cv.width / img.width, cv.height / img.height);
+    var dw = img.width * scale, dh = img.height * scale;
+    var dx = (cv.width - dw) / 2, dy = (cv.height - dh) / 2;
+    ctx.clearRect(0, 0, cv.width, cv.height);
+    ctx.drawImage(img, dx, dy, dw, dh);
+    URL.revokeObjectURL(url);
+    document.getElementById('result-ph').style.display = 'none';
+    cv.style.display = 'block';
+  };
+  img.src = url;
+}
+
+function flashGenError(msg, durationMs) {
+  var btn = document.getElementById('gen-btn');
+  btn.textContent = '✗ ' + (msg || 'failed').slice(0, 80);
+  btn.style.background = 'linear-gradient(135deg,#ff2d78,#cc0033)';
+  setTimeout(function () {
+    btn.textContent = '✨ Generate Wallpaper';
+    btn.style.background = '';
+  }, durationMs || 6000);
+}
+
+// Surface a persistent error banner under the prompt — survives button reset.
+function showGenBanner(msg) {
+  var box = document.getElementById('gen-banner');
+  if (!box) {
+    box = document.createElement('div');
+    box.id = 'gen-banner';
+    box.style.cssText = 'margin:0 0 16px;padding:12px 14px;border:1px solid rgba(255,45,120,0.4);background:rgba(255,45,120,0.08);border-radius:var(--r-sm);font-size:0.78rem;color:#ff8db0;line-height:1.5;display:flex;justify-content:space-between;align-items:center;gap:10px;';
+    var pb = document.getElementById('prompt-box');
+    pb.parentNode.insertBefore(box, pb.nextSibling);
+  }
+  box.innerHTML = '<span>' + msg + '</span><span style="cursor:pointer;opacity:0.6;font-family:var(--font-m);" onclick="this.parentNode.remove()">✕</span>';
+}
+
+async function generate() {
   var sel = getSel();
   if (!sel.prompt) {
     var pb = document.getElementById('prompt-box');
-    pb.style.borderColor='rgba(255,45,120,0.5)';
+    pb.style.borderColor = 'rgba(255,45,120,0.5)';
     pb.focus();
-    setTimeout(function(){ pb.style.borderColor=''; }, 1500);
+    setTimeout(function () { pb.style.borderColor = ''; }, 1500);
     return;
   }
-  var btn = document.getElementById('gen-btn');
-  btn.disabled=true; btn.classList.add('loading'); btn.textContent='⟳ Rendering...';
-  document.getElementById('save-btn').disabled=true;
-  document.getElementById('dl-btn').disabled=true;
+  var model = document.getElementById('img-model').value;
+  if (!model) { flashGenError('no model — hit ↻ to reload'); return; }
 
-  // ── When backend is live, replace mock block with: ─────────────────────────
-  // var token = sessionStorage.getItem('modurwall_token');
-  // fetch(API.base + API.generate, {
-  //   method:'POST', headers:{'Content-Type':'application/json','Authorization':'Bearer '+token},
-  //   body:JSON.stringify({prompt:sel.prompt,width:sel.w,height:sel.h,style:sel.style,mood:sel.mood})
-  // }).then(function(r){ return r.json(); }).then(function(d){ showImage(d.image_url,sel); });
-  // ──────────────────────────────────────────────────────────────────────────
+  var btn      = document.getElementById('gen-btn');
+  var saveBtn  = document.getElementById('save-btn');
+  var dlBtn    = document.getElementById('dl-btn');
+  btn.disabled = true; btn.classList.add('loading');
+  btn.textContent = '⟳ submitting…';
+  saveBtn.disabled = true;
+  dlBtn.disabled   = true;
+  document.getElementById('r-id').textContent = '—';
+  document.getElementById('r-res').textContent = sel.w + ' × ' + sel.h;
+  document.getElementById('r-style').textContent = sel.style + ' · ' + sel.mood;
 
-  setTimeout(function(){ mockRender(sel); resetBtn(btn); }, 2200);
-}
+  var fullPrompt = composePrompt(sel);
 
-function resetBtn(btn) {
-  btn.disabled=false; btn.classList.remove('loading'); btn.textContent='✨ Generate Wallpaper';
-  document.getElementById('save-btn').disabled=false;
-  document.getElementById('dl-btn').disabled=false;
-}
+  try {
+    // width/height intentionally omitted — orchestrator's /img/v1/generate
+    // 504s when they're present (the field isn't supported on that endpoint).
+    // Model generates at its native resolution; sel.w/sel.h are still stored
+    // as metadata and drive the result-panel display ratio only.
+    var result = await client.generateAndFetch({
+      model:  model,
+      prompt: fullPrompt,
+      steps:  30,
+      seed:   -1,
+    }, {
+      onUpdate: function (job) {
+        btn.textContent = '⟳ ' + (job.status || 'rendering…');
+      },
+    });
 
-function mockRender(sel) {
-  var cv = document.getElementById('rcanvas');
-  var disp = document.getElementById('result-display');
-  cv.width = disp.offsetWidth; cv.height = disp.offsetHeight;
-  var ctx = cv.getContext('2d');
-  var pals = PALETTES[sel.style] || PALETTES.minimal;
-  var pal  = pals[Math.floor(Math.random()*pals.length)];
-  var g = ctx.createLinearGradient(0,0,cv.width,cv.height);
-  g.addColorStop(0,pal[0]); g.addColorStop(0.5,pal[1]); g.addColorStop(1,pal[2]);
-  ctx.fillStyle=g; ctx.fillRect(0,0,cv.width,cv.height);
-  var rg = ctx.createRadialGradient(cv.width*0.3,cv.height*0.25,0,cv.width*0.3,cv.height*0.25,cv.width*0.7);
-  rg.addColorStop(0,'rgba(255,255,255,0.07)'); rg.addColorStop(1,'rgba(0,0,0,0)');
-  ctx.fillStyle=rg; ctx.fillRect(0,0,cv.width,cv.height);
-  ctx.globalAlpha=0.04;
-  for(var i=0;i<700;i++){
-    ctx.fillStyle=Math.random()>0.5?'#ffffff':pal[2];
-    ctx.beginPath(); ctx.arc(Math.random()*cv.width,Math.random()*cv.height,Math.random()*1.5+0.3,0,Math.PI*2); ctx.fill();
+    // Always surface the jobId once we have it — useful for retry / orch logs.
+    if (result.jobId) {
+      document.getElementById('r-id').textContent = result.jobId.slice(0, 12);
+    }
+
+    if (!result.job || result.job.status !== 'done') {
+      throw new Error((result.job && result.job.error) ||
+        'job ' + (result.jobId || '?').slice(0, 8) + ' status: ' + (result.job && result.job.status || 'lost'));
+    }
+    if (!result.blobs.length) {
+      throw new Error('job ' + result.jobId.slice(0, 8) + ' done but no images listed');
+    }
+    if (!result.blobs[0].blob) {
+      // Job succeeded server-side; the image bytes never made it back. Surface
+      // the file + status so the user can retry once the gateway recovers.
+      lastFailedFetch = { jobId: result.jobId, filename: result.blobs[0].filename, model: model, prompt: fullPrompt, sel: sel };
+      var err = result.blobs[0].error || 'unknown';
+      throw new Error('image fetch failed (' + err + ') — file exists on server, try ↻ Retry');
+    }
+
+    var first = result.blobs[0];
+    lastResult = {
+      jobId:    result.jobId,
+      blob:     first.blob,
+      filename: first.filename,
+      model:    model,
+      prompt:   fullPrompt,
+      sel:      sel,
+    };
+    lastFailedFetch = null;
+
+    renderBlobToCanvas(first.blob);
+    saveBtn.disabled = false;
+    dlBtn.disabled   = false;
+  } catch (err) {
+    console.error('[modurwall] generate failed:', err);
+    flashGenError(err.message, 8000);
+    showGenBanner(err.message + (lastFailedFetch ? ' &nbsp;·&nbsp; <a href="#" onclick="retryFetch();return false;" style="color:#ff8db0;text-decoration:underline;">retry fetch</a>' : ''));
+  } finally {
+    btn.disabled = false; btn.classList.remove('loading');
+    btn.textContent = '✨ Generate Wallpaper';
   }
-  ctx.globalAlpha=1;
-  document.getElementById('result-ph').style.display='none';
-  cv.style.display='block'; lastCv=cv;
-  document.getElementById('r-res').textContent  = sel.w+' × '+sel.h;
-  document.getElementById('r-style').textContent = sel.style+' · '+sel.mood;
-  document.getElementById('r-id').textContent   = 'muw-'+Math.random().toString(36).substr(2,8);
 }
 
-function saveWall() {
-  if (!lastCv) return;
-  var sel = getSel();
-  saved.push({ url:lastCv.toDataURL('image/jpeg',0.92), name:sel.style+' · '+sel.mood, id:document.getElementById('r-id').textContent });
-  renderMyWalls();
-  var b=document.getElementById('save-btn'); b.textContent='✓ Saved'; b.disabled=true;
-  setTimeout(function(){ b.textContent='Save'; b.disabled=false; }, 2000);
+async function saveWall() {
+  if (!lastResult) return;
+  var b = document.getElementById('save-btn');
+  try {
+    await client.stores().imgStore.put({
+      id:       lastResult.jobId,
+      ts:       Date.now(),
+      prompt:   lastResult.prompt,
+      model:    lastResult.model,
+      style:    lastResult.sel.style,
+      mood:     lastResult.sel.mood,
+      ratio:    lastResult.sel.ratio,
+      width:    lastResult.sel.w,
+      height:   lastResult.sel.h,
+      filename: lastResult.filename,
+      blob:     lastResult.blob,
+    });
+    b.textContent = '✓ Saved'; b.disabled = true;
+    setTimeout(function () { b.textContent = 'Save'; b.disabled = false; }, 2000);
+    renderMyWalls();
+  } catch (err) {
+    console.error('[modurwall] save failed:', err);
+    b.textContent = '✗ Failed';
+    setTimeout(function () { b.textContent = 'Save'; }, 1500);
+  }
 }
 
 function downloadWall() {
-  if (!lastCv) return;
-  var a=document.createElement('a');
-  a.href=lastCv.toDataURL('image/jpeg',0.95);
-  a.download='modurwall-'+document.getElementById('r-id').textContent+'.jpg';
+  if (!lastResult) return;
+  var url = URL.createObjectURL(lastResult.blob);
+  var ext = (lastResult.filename && lastResult.filename.split('.').pop()) || 'png';
+  var a = document.createElement('a');
+  a.href = url;
+  a.download = 'modurwall-' + lastResult.jobId.slice(0, 8) + '.' + ext;
   a.click();
+  setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
 }
 
-function renderMyWalls() {
-  var grid=document.getElementById('my-grid'), empty=document.getElementById('my-empty');
-  if (!saved.length){ empty.style.display=''; grid.innerHTML=''; return; }
-  empty.style.display='none';
-  grid.innerHTML=saved.map(function(w){
-    return '<div class="wcard"><img class="wthumb" src="'+w.url+'" style="aspect-ratio:unset;object-fit:cover;" alt="">'+
-      '<div class="winfo"><div class="wname">'+w.name+'</div>'+
-      '<div class="wartist" style="font-family:var(--font-m);font-size:0.58rem;">'+w.id+'</div></div></div>';
-  }).join('');
+async function renderMyWalls() {
+  var grid  = document.getElementById('my-grid');
+  var empty = document.getElementById('my-empty');
+  try {
+    var records = await client.stores().imgStore.list({ limit: 100 });
+    if (!records.length) {
+      empty.style.display = ''; grid.innerHTML = '';
+      return;
+    }
+    empty.style.display = 'none';
+    grid.innerHTML = '';
+    for (var i = 0; i < records.length; i++) {
+      var meta = records[i];
+      var full = await client.stores().imgStore.get(meta.id);
+      var url  = (full && full.objectUrl) || '';
+      var name = (meta.style || 'wall') + (meta.mood ? ' · ' + meta.mood : '');
+      var card = document.createElement('div');
+      card.className = 'wcard';
+      card.dataset.id = meta.id;
+      card.innerHTML =
+        '<img class="wthumb" src="' + url + '" style="aspect-ratio:unset;object-fit:cover;" alt="">' +
+        '<div class="winfo"><div class="wname">' + name + '</div>' +
+        '<div class="wartist" style="font-family:var(--font-m);font-size:0.58rem;">' +
+        meta.id.slice(0, 12) + '</div></div>';
+      grid.appendChild(card);
+    }
+  } catch (err) {
+    console.error('[modurwall] renderMyWalls failed:', err);
+  }
 }
 
 // GALLERY DATA
@@ -480,7 +666,7 @@ function buildArtists() {
   }).join('');
 }
 
-buildGallery(); buildArtists(); renderMyWalls();
+buildGallery(); buildArtists(); renderMyWalls(); loadModels();
 </script>
 </body>
 </html>

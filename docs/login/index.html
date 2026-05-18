@@ -161,7 +161,7 @@
     font-family: var(--font-body);
     font-size: 0.95rem;
     padding: 12px 16px;
-    outline: none;
+    
     transition: border-color 0.2s, box-shadow 0.2s;
     -webkit-appearance: none;
   }
@@ -242,13 +242,13 @@
     <form id="login-form" onsubmit="return false;">
       <div class="field">
         <label for="username">Username</label>
-        <input id="username" type="text" placeholder="your username"
-               autocomplete="username" autocapitalize="none" spellcheck="false">
+        <input id="username" name="username" type="text" placeholder="your username"
+               autocomplete="off" autocapitalize="none" spellcheck="false">
       </div>
       <div class="field">
         <label for="password">Password</label>
-        <input id="password" type="password" placeholder="••••••••"
-               autocomplete="current-password">
+        <input id="password" name="password" type="password" placeholder="••••••••"
+               autocomplete="off">
       </div>
       <div id="error-msg"></div>
       <button id="submit-btn" type="submit">Sign In</button>
